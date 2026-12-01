@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "endstone-armorhide"
+version = "0.1.0"
+description = "Per-player armor and elytra visibility for Endstone"
+requires-python = ">=3.12"
+dependencies = ["bedrock-protocol==0.5.1"]
+classifiers = ["Programming Language :: Python :: Implementation :: CPython"]
+
+[project.entry-points.endstone]
+armorhide = "endstone_armorhide.plugin:ArmorHidePlugin"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/endstone_armorhide"]

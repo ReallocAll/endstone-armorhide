@@ -1,0 +1,120 @@
+import unittest
+
+from bedrock_protocol import (
+    DecodeError,
+    ItemData,
+    ItemRegistryPacket,
+    MobArmorEquipmentPacket,
+    SerializedNetworkItemStackDescriptor,
+    v2225,
+)
+
+from endstone_armorhide.settings import Flags
+from endstone_armorhide.wire import actor_runtime_id, project_armor, registry_elytra_id
+
+
+_ELYTRA_ID = 542
+_CHESTPLATE_ID = 711
+
+
+def _item(item_id: int, stack_id: int | None) -> SerializedNetworkItemStackDescriptor:
+    return SerializedNetworkItemStackDescriptor(
+        id=item_id,
+        stack_size=1,
+        aux_value=275,
+        net_id_variant=stack_id,
+        block_runtime_id=42127,
+        user_data_buffer=b"\xff\x00\x81opaque\x00" + item_id.to_bytes(2, "little", signed=True),
+    )
+
+
+def _armor(torso_id: int) -> MobArmorEquipmentPacket:
+    return MobArmorEquipmentPacket(
+        runtime_id=987654,
+        head=_item(-109, 38),
+        torso=_item(torso_id, -7),
+        legs=_item(508, None),
+        feet=_item(509, 0),
+        body=_item(_ELYTRA_ID, -10),
+    )
+
+
+class WireTest(unittest.TestCase):
+    def test_each_visibility_mode_preserves_visible_descriptors(self):
+        cases = (
+            (_CHESTPLATE_ID, Flags(), ()),
+            (_CHESTPLATE_ID, Flags(hide_armor=True), ("head", "torso", "legs", "feet")),
+            (_CHESTPLATE_ID, Flags(hide_elytra=True), ()),
+            (_CHESTPLATE_ID, Flags(True, True), ("head", "torso", "legs", "feet")),
+            (_ELYTRA_ID, Flags(), ()),
+            (_ELYTRA_ID, Flags(hide_armor=True), ("head", "legs", "feet")),
+            (_ELYTRA_ID, Flags(hide_elytra=True), ("torso",)),
+            (_ELYTRA_ID, Flags(True, True), ("head", "torso", "legs", "feet")),
+        )
+        for torso, flags, hidden in cases:
+            with self.subTest(torso=torso, flags=flags):
+                packet = _armor(torso)
+                original = v2225.encode(packet)
+                self.assertEqual(actor_runtime_id(original), packet.runtime_id)
+                actual = project_armor(original, flags, _ELYTRA_ID)
+                for slot in hidden:
+                    setattr(packet, slot, SerializedNetworkItemStackDescriptor())
+                self.assertEqual(actual, v2225.encode(packet))
+                if not hidden:
+                    self.assertIs(actual, original)
+
+    def test_unknown_elytra_id(self):
+        for torso in (_ELYTRA_ID, _CHESTPLATE_ID):
+            with self.subTest(torso=torso):
+                packet = _armor(torso)
+                original = v2225.encode(packet)
+                self.assertIs(project_armor(original, Flags(hide_elytra=True), None), original)
+
+                packet.head = packet.legs = packet.feet = SerializedNetworkItemStackDescriptor()
+                self.assertEqual(project_armor(original, Flags(hide_armor=True), None), v2225.encode(packet))
+
+                packet.torso = SerializedNetworkItemStackDescriptor()
+                self.assertEqual(project_armor(original, Flags(True, True), None), v2225.encode(packet))
+
+    def test_nonminimal_visible_fields_survive_projection(self):
+        def nonminimal(packet):
+            raw = v2225.encode(packet)
+            # Overlong runtime ID plus the fifth descriptor's overlong aux value.
+            return b"\x81\x00" + raw[1:-4] + b"\x80\x00" + raw[-3:]
+
+        packet = MobArmorEquipmentPacket(
+            runtime_id=1,
+            head=_item(441, 12),
+            body=SerializedNetworkItemStackDescriptor(id=71),
+        )
+        original = nonminimal(packet)
+        self.assertEqual(v2225.decode(MobArmorEquipmentPacket, original).body.id, 71)
+        packet.head = SerializedNetworkItemStackDescriptor()
+        self.assertEqual(project_armor(original, Flags(hide_armor=True), None), nonminimal(packet))
+
+    def test_empty_slots_are_a_no_op(self):
+        original = v2225.encode(MobArmorEquipmentPacket(runtime_id=1, body=_item(543, None)))
+        self.assertIs(project_armor(original, Flags(True, True), _ELYTRA_ID), original)
+
+    def test_runtime_id_limits(self):
+        maximum = (1 << 64) - 1
+        self.assertEqual(actor_runtime_id(v2225.encode(MobArmorEquipmentPacket(runtime_id=maximum))), maximum)
+        for payload in (b"", b"\x80", b"\x80" * 10, b"\xff" * 9 + b"\x02"):
+            with self.subTest(payload=payload), self.assertRaises(DecodeError):
+                actor_runtime_id(payload)
+
+    def test_malformed_equipment_is_rejected_when_projecting(self):
+        original = v2225.encode(_armor(_ELYTRA_ID))
+        for payload in (b"\x01", original[:-1], original + b"\x00"):
+            with self.subTest(payload=payload), self.assertRaises(DecodeError):
+                project_armor(payload, Flags(hide_elytra=True), _ELYTRA_ID)
+        self.assertIs(project_armor(b"", Flags(), _ELYTRA_ID), b"")
+
+    def test_registry_looks_up_exact_name(self):
+        other = ItemData(name="example:elytra", id=99)
+        elytra = ItemData(name="minecraft:elytra", id=_ELYTRA_ID)
+        original = v2225.encode(ItemRegistryPacket(items=[other, elytra]))
+        self.assertEqual(registry_elytra_id(original), _ELYTRA_ID)
+        self.assertIsNone(registry_elytra_id(v2225.encode(ItemRegistryPacket(items=[other]))))
+        with self.assertRaises(DecodeError):
+            registry_elytra_id(original[:-1])
