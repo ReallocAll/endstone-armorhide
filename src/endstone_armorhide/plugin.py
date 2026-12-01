@@ -23,7 +23,6 @@ if TYPE_CHECKING:
 
 _COMMAND = "armorhide"
 _PERMISSION = "armorhide.use"
-_PROTOCOL = 2225
 _USAGE = "用法 /armorhide [status] 或 /armorhide armor|elytra [on|off]（on 隐藏，off 显示，省略则切换）"
 _STORAGE_UNAVAILABLE = "装备外观设置无法读取。"
 _APPEARANCE_UNAVAILABLE = "装备外观功能初始化失败。"
@@ -55,12 +54,6 @@ class ArmorHidePlugin(Plugin):
     _unavailable = _DISABLED
 
     def on_enable(self) -> None:
-        protocol = self.server.protocol_version
-        if protocol != _PROTOCOL:
-            self._unavailable = f"装备外观仅支持基岩版协议 {_PROTOCOL}，当前协议为 {protocol}。"
-            self.logger.warning(f"ArmorHide requires Bedrock protocol {_PROTOCOL}; found {protocol}.")
-            return
-
         if implementation.name != "cpython" or version_info < (3, 12):
             self._unavailable = "装备外观需要 CPython 3.12 或更高版本。"
             self.logger.warning("ArmorHide requires CPython 3.12 or newer.")

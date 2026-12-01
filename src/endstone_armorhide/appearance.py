@@ -1,21 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
-from bedrock_protocol import (
-    ChangeDimensionPacket,
-    DecodeError,
-    ItemRegistryPacket,
-    MobArmorEquipmentPacket,
-    RemoveActorPacket,
-    v2225,
-)
-from bedrock_protocol.v2225 import AddPlayerPacket
+from bedrock_protocol import DecodeError
 
 from .settings import Flags
-from .wire import actor_runtime_id, project_armor, registry_elytra_id
+from .wire import ArmorWire, actor_runtime_id
 
 if TYPE_CHECKING:
     from endstone import Player, Server
@@ -24,17 +16,10 @@ if TYPE_CHECKING:
     from .settings import Settings
 
 
-# Verified against the vanilla item registry on BDS 1.26.65.1 (protocol 2225).
-_VANILLA_ELYTRA_ID = 574
-_ARMOR_ID = MobArmorEquipmentPacket.ID
-_OBSERVED_PACKETS = {
-    _ARMOR_ID,
-    AddPlayerPacket.ID,
-    RemoveActorPacket.ID,
-    ChangeDimensionPacket.ID,
-    ItemRegistryPacket.ID,
-}
 _VISIBLE = Flags()
+# Observed in the BDS 1.26.65.1 registry. This lets a hot enable classify the
+# wire item ID before the next registry packet, without inspecting live gear.
+_VERIFIED_ELYTRA_IDS = {2225: 574}
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,15 +60,16 @@ class Appearance:
     def __init__(self, settings: Settings, server: Server) -> None:
         self._settings = settings
         self._server = server
+        self._wire = ArmorWire(server.protocol_version)
         self._active = True
-        self._elytra_id: int | None = _VANILLA_ELYTRA_ID
+        self._elytra_id = _VERIFIED_ELYTRA_IDS.get(server.protocol_version)
         # Players already online on enable can receive armor before we see an
         # AddPlayer. A fresh connection always starts from its own AddPlayer packets.
         online = [_Identity.of(player) for player in server.online_players if player.is_valid]
         self._initial_actors = {actor.runtime_id: actor for actor in online}
         self._initial_entity_ids = {actor.entity_id for actor in online}
         self._views = {actor.player_id: _View(actor, blocked_initial_actors=set()) for actor in online}
-        self._sending: dict[tuple[_Identity, int], _Delivery | None] = {}
+        self._sending: dict[tuple[_Identity, int], _Delivery | Literal[False] | None] = {}
 
     def joined(self, player: Player) -> None:
         if self._active and player.is_valid:
@@ -103,12 +89,13 @@ class Appearance:
 
     def outgoing(self, event: PacketSendEvent) -> None:
         packet_id = event.packet_id
-        if not self._active or packet_id not in _OBSERVED_PACKETS:
+        if not self._active or packet_id not in self._wire.observed:
             return
+        recipient = None
         try:
-            if packet_id == ItemRegistryPacket.ID:
+            if packet_id == self._wire.registry_id:
                 # The server can send its registry before associating the peer with a player.
-                elytra_id = registry_elytra_id(event.payload)
+                elytra_id = self._wire.registry_elytra_id(packet_id, event.payload)
                 if elytra_id != self._elytra_id:
                     self._elytra_id = elytra_id
                     self._refresh_pairs()
@@ -117,24 +104,26 @@ class Appearance:
             recipient = event.player
             if recipient is None:
                 return
-            if packet_id == ChangeDimensionPacket.ID:
-                if recipient.unique_id in self._views:
-                    v2225.decode(ChangeDimensionPacket, event.payload)
-                    self._views.pop(recipient.unique_id, None)
+            if packet_id == self._wire.change_dimension_id:
+                if self._views.pop(recipient.unique_id, None) is not None:
+                    self._wire.decode(packet_id, event.payload)
                 return
             if not recipient.is_valid:
                 return
             identity = _Identity.of(recipient)
-            if packet_id == AddPlayerPacket.ID:
-                self._add_player(identity, event.payload)
-            elif packet_id == RemoveActorPacket.ID:
+            if packet_id == self._wire.add_player_id:
+                self._add_player(identity, packet_id, event.payload)
+            elif packet_id == self._wire.remove_actor_id:
                 view = self._views.get(identity.player_id)
                 if view is not None and view.recipient == identity:
-                    self._remove_actor(view, v2225.decode(RemoveActorPacket, event.payload).entity_id)
+                    self._remove_actor(view, self._wire.decode(packet_id, event.payload).entity_id)
             else:
                 self._observe_armor(identity, event)
         except DecodeError:
-            return
+            # A lifecycle packet that passes through may change the client's
+            # actors even when we cannot safely interpret its payload.
+            if recipient is not None and packet_id in (self._wire.add_player_id, self._wire.remove_actor_id):
+                self._views.pop(recipient.unique_id, None)
 
     def refresh(self, player: Player) -> int:
         """Reproject cached armor for the player and return the number of sends."""
@@ -156,8 +145,8 @@ class Appearance:
             view = self._views[identity.player_id] = _View(identity)
         return view
 
-    def _add_player(self, recipient: _Identity, payload: bytes) -> None:
-        packet = v2225.decode(AddPlayerPacket, payload)
+    def _add_player(self, recipient: _Identity, packet_id: int, payload: bytes) -> None:
+        packet = self._wire.decode(packet_id, payload)
         if packet.uuid == recipient.player_id or packet.runtime_id == recipient.runtime_id:
             return
         # AddPlayer identifies the actor even before the wearer's PlayerJoinEvent.
@@ -199,13 +188,20 @@ class Appearance:
                 return
             armor = _Armor(owner)
         flags = self._settings.get(armor.owner.player_id)
-        if flags == _VISIBLE:
-            v2225.decode(MobArmorEquipmentPacket, upstream)
-        projected = project_armor(upstream, flags, self._elytra_id)
+        key = recipient, runtime_id
+        try:
+            if flags == _VISIBLE:
+                self._wire.decode(event.packet_id, upstream)
+            projected = self._wire.project_armor(upstream, flags, self._elytra_id)
+        except DecodeError:
+            if key in self._sending:
+                self._sending[key] = False
+            elif self._wire.fallback:
+                armor.original = armor.delivery = None
+            return
         if projected != upstream:
             event.payload = projected
         delivery = _Delivery(upstream, projected)
-        key = recipient, runtime_id
         if key in self._sending:
             self._sending[key] = delivery
             return
@@ -232,11 +228,12 @@ class Appearance:
                     continue
                 flags = _VISIBLE if restore else self._settings.get(armor.owner.player_id)
                 delivery = armor.delivery
-                if (
-                    delivery is not None
-                    and project_armor(delivery.upstream, flags, self._elytra_id) == delivery.projected
-                ):
-                    continue
+                if delivery is not None:
+                    try:
+                        if self._wire.project_armor(delivery.upstream, flags, self._elytra_id) == delivery.projected:
+                            continue
+                    except DecodeError:
+                        continue
                 if recipient is None:
                     recipient = self._server.get_player(view.recipient.player_id)
                     if recipient is None or not recipient.is_valid or _Identity.of(recipient) != view.recipient:
@@ -259,8 +256,10 @@ class Appearance:
         try:
             # Earlier listeners see the saved upstream equipment. The outgoing
             # handler projects their result without replacing that saved packet.
-            recipient.send_packet(_ARMOR_ID, original)
+            recipient.send_packet(self._wire.armor_id, original)
             delivery = self._sending[key]
+            if delivery is False:
+                raise RuntimeError(f"Armor replay could not be projected for {view.recipient.player_id}")
             if self._active and delivery is None:
                 armor.delivery = previous
                 raise RuntimeError(f"Armor packet did not reach the outgoing handler for {view.recipient.player_id}")
