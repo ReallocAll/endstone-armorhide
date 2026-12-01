@@ -7,12 +7,19 @@ from bedrock_protocol import (
     ChangeDimensionPacket,
     ItemData,
     ItemRegistryPacket,
+    ItemStackNetId,
     MobArmorEquipmentPacket,
+    PassengerOfBlockArguments,
     RemoveActorPacket,
     SerializedAbilitiesData,
     SerializedNetworkItemStackDescriptor,
     SetTimePacket,
+    v712,
+    v776,
+    v1001,
+    v2168,
     v2225,
+    v2259,
 )
 from bedrock_protocol.v2225 import AddPlayerPacket
 
@@ -38,6 +45,7 @@ class Player:
         self.id = -runtime_id - 1000
         self.runtime_id = runtime_id
         self.is_valid = True
+        self.inventory = SimpleNamespace(chestplate=SimpleNamespace(type=SimpleNamespace(id="minecraft:diamond_chestplate")))
         self.sent = []
         self.on_send = None
 
@@ -58,9 +66,10 @@ class AppearanceTest(unittest.TestCase):
         self.preferences = {}
         self.settings = SimpleNamespace(get=lambda player_id: self.preferences.get(player_id, Flags()))
         self.appearance = self.enable()
+        self.outgoing(None, ItemRegistryPacket(items=[ItemData(id=574, name="minecraft:elytra")]))
 
-    def enable(self, online=()):
-        server = SimpleNamespace(online_players=online, get_player=self.players.get)
+    def enable(self, online=(), protocol=2225):
+        server = SimpleNamespace(online_players=online, get_player=self.players.get, protocol_version=protocol)
         appearance = Appearance(self.settings, server)
         for player in self.players.values():
             player.appearance = appearance
@@ -140,10 +149,11 @@ class AppearanceTest(unittest.TestCase):
 
     def test_hot_enable_waits_for_actual_armor_and_preserves_each_recipients_latest_bytes(self):
         self.appearance = self.enable([self.owner, self.viewer, self.witness])
+        self.owner.inventory.chestplate.type.id = "minecraft:elytra"
         self.preferences[self.owner.unique_id] = Flags(hide_elytra=True)
         self.assertEqual(self.appearance.refresh(self.owner), 0)
 
-        viewer_original = self.armor(chest=ELYTRA)
+        viewer_original = self.armor(chest=item(574, b"viewer upstream elytra data"))
         other_chest = item(574, b"other upstream elytra data")
         other_body = item(201, b"other upstream cosmetic body slot")
         witness_original = self.armor(chest=other_chest, body=other_body)
@@ -159,6 +169,23 @@ class AppearanceTest(unittest.TestCase):
         self.assertEqual(self.armor_update(self.viewer, viewer_original), viewer_original)
         self.appearance.restore()
         self.assertEqual(self.viewer.sent, [latest])
+
+    def test_hot_enable_classifies_the_wire_torso_for_each_viewer(self):
+        for protocol in (2225, 2259, 3000):
+            with self.subTest(protocol=protocol):
+                self.appearance = self.enable([self.owner, self.viewer, self.witness], protocol)
+                self.preferences[self.owner.unique_id] = Flags(hide_elytra=True)
+                self.owner.inventory.chestplate.type.id = "minecraft:elytra"
+                elytra = self.armor(chest=ELYTRA)
+                plate = self.armor(chest=item(711, b"viewer-specific armor"))
+
+                expected = self.armor(chest=item()) if protocol == 2225 else elytra
+                self.assertEqual(self.armor_update(self.viewer, elytra), expected)
+                self.assertEqual(self.armor_update(self.witness, plate), plate)
+                self.appearance.restore()
+                self.assertEqual(self.viewer.sent, [elytra] if protocol == 2225 else [])
+                self.assertEqual(self.witness.sent, [])
+                self.viewer.sent.clear()
 
     def test_registry_before_login_updates_existing_projection_and_missing_entry_is_unknown(self):
         self.spawn(self.viewer)
@@ -328,3 +355,151 @@ class AppearanceTest(unittest.TestCase):
         self.assertEqual(self.armor_update(self.viewer, malformed), malformed)
         self.appearance.restore()
         self.assertEqual(self.viewer.sent, [original])
+
+    def test_revision_codecs_handle_equipment_registry_and_actor_lifetimes(self):
+        for protocol, codec in (
+            (712, v712),
+            (776, v776),
+            (1001, v1001),
+            (2168, v2168),
+            (2225, v2225),
+            (2259, v2259),
+            (700, v712),
+            (2226, v2225),
+            (3000, v2259),
+        ):
+            with self.subTest(protocol=protocol):
+                shared_spawn_layout = protocol not in (2226, 3000)
+                online = () if shared_spawn_layout else (self.owner, self.viewer)
+                self.appearance = self.enable(online, protocol)
+                self.viewer.sent.clear()
+
+                def outgoing(recipient, packet):
+                    return self.outgoing_raw(recipient, packet.ID, codec.encode(packet))
+
+                if codec is v712:
+                    registry = v712.StartGamePacket(
+                        items=[v712.StartGameItemEntry(name="minecraft:elytra", id=437)]
+                    )
+                else:
+                    registry = ItemRegistryPacket(items=[ItemData(name="minecraft:elytra", id=437)])
+                outgoing(None, registry)
+
+                extra = {}
+                if codec is v2225:
+                    extra["passenger_of_block_data"] = v712.PassengerOfBlockArguments(rotation=1.25)
+                elif codec is v2259:
+                    extra["passenger_of_block_data"] = PassengerOfBlockArguments(block_type=151)
+                spawn_type = codec.packets[12]
+                abilities_type = type(spawn_type().abilities_data)
+                spawn = spawn_type(
+                    uuid=self.owner.unique_id,
+                    runtime_id=self.owner.runtime_id,
+                    abilities_data=abilities_type(target_player=self.owner.id),
+                    **extra,
+                )
+                if shared_spawn_layout:
+                    outgoing(self.viewer, spawn)
+
+                armor_type = codec.packets[32]
+                descriptor = type(armor_type().head)
+                if codec in (v712, v776):
+                    net_id = {"net_id": ItemStackNetId(raw_id=9)}
+                elif codec is v1001:
+                    net_id = {"net_id_variant": ItemStackNetId(raw_id=9)}
+                else:
+                    net_id = {"net_id_variant": 9}
+                head = descriptor(id=-91, stack_size=1, user_data_buffer=b"head", **net_id)
+                legs = descriptor(id=351, stack_size=1, user_data_buffer=b"legs")
+                feet = descriptor(id=352, stack_size=1, user_data_buffer=b"feet")
+                body = descriptor(id=353, stack_size=1, user_data_buffer=b"body")
+                air = descriptor()
+                for chest_id, is_elytra in ((437, True), (574, False)):
+                    chest = descriptor(id=chest_id, stack_size=1, user_data_buffer=b"chest", **net_id)
+                    original = armor_type(
+                        runtime_id=self.owner.runtime_id, head=head, torso=chest, legs=legs, feet=feet, body=body
+                    )
+                    for hide_armor, hide_elytra in ((False, False), (True, False), (False, True), (True, True)):
+                        self.preferences[self.owner.unique_id] = Flags(hide_armor, hide_elytra)
+                        hide_chest = hide_elytra if is_elytra else hide_armor
+                        expected = armor_type(
+                            runtime_id=self.owner.runtime_id,
+                            head=air if hide_armor else head,
+                            torso=air if hide_chest else chest,
+                            legs=air if hide_armor else legs,
+                            feet=air if hide_armor else feet,
+                            body=body,
+                        )
+                        self.assertEqual(outgoing(self.viewer, original), codec.encode(expected))
+
+                self.preferences[self.owner.unique_id] = Flags()
+                self.assertEqual(self.appearance.refresh(self.owner), 1)
+                self.assertEqual(self.viewer.sent, [codec.encode(original)])
+
+                self.preferences[self.owner.unique_id] = Flags(True, True)
+                outgoing(self.viewer, RemoveActorPacket(entity_id=self.owner.id))
+                self.assertEqual(outgoing(self.viewer, original), codec.encode(original))
+                outgoing(self.viewer, spawn)
+                if shared_spawn_layout:
+                    self.assertNotEqual(outgoing(self.viewer, original), codec.encode(original))
+                else:
+                    self.assertEqual(outgoing(self.viewer, original), codec.encode(original))
+                outgoing(self.viewer, ChangeDimensionPacket(dimension_id=1, loading_screen_id=7))
+                self.assertEqual(outgoing(self.viewer, original), codec.encode(original))
+                self.assertEqual(self.appearance.refresh(self.owner), 0)
+
+    def test_rejected_fallback_equipment_retires_only_the_affected_baseline(self):
+        armor_type = v712.MobArmorEquipmentPacket
+        head = type(armor_type().head)(id=123, stack_size=1)
+        older = armor_type(runtime_id=self.owner.runtime_id, head=head)
+        original = self.armor()
+        end = next(index for index, byte in enumerate(original) if byte < 128)
+        noncanonical = original[:end] + bytes((original[end] | 128, 0)) + original[end + 1:]
+        for rejected in (v712.encode(older), noncanonical):
+            with self.subTest(rejected=rejected.hex()):
+                self.appearance = self.enable([self.owner, self.viewer, self.witness], 3000)
+                self.preferences[self.owner.unique_id] = Flags(True, True)
+                for recipient in (self.viewer, self.witness):
+                    self.assertNotEqual(self.armor_update(recipient, original), original)
+
+                self.assertEqual(self.armor_update(self.viewer, rejected), rejected)
+                self.preferences[self.owner.unique_id] = Flags(hide_armor=True)
+                self.assertEqual(self.appearance.refresh(self.owner), 1)
+                self.assertEqual(self.viewer.sent, [])
+                self.appearance.restore()
+                self.assertEqual(self.viewer.sent, [])
+                self.assertEqual(self.witness.sent[-1], original)
+                self.witness.sent.clear()
+
+    def test_rejected_synthetic_equipment_keeps_the_original_for_retry(self):
+        self.appearance = self.enable([self.owner, self.viewer], 3000)
+        original = self.armor()
+        self.armor_update(self.viewer, original)
+
+        def break_replay(event):
+            event.payload = event.payload[:-1]
+
+        self.viewer.on_send = break_replay
+        self.preferences[self.owner.unique_id] = Flags(True, True)
+        with self.assertRaises(ExceptionGroup):
+            self.appearance.refresh(self.owner)
+        self.assertEqual(self.viewer.sent, [original[:-1]])
+        self.viewer.on_send = None
+        self.assertEqual(self.appearance.refresh(self.owner), 1)
+        self.assertNotEqual(self.viewer.sent[-1], original)
+        self.appearance.restore()
+        self.assertEqual(self.viewer.sent[-1], original)
+
+    def test_unreadable_lifecycle_packets_retire_existing_baselines(self):
+        for packet_id in (ChangeDimensionPacket.ID, RemoveActorPacket.ID, AddPlayerPacket.ID):
+            with self.subTest(packet_id=packet_id):
+                self.appearance = self.enable([self.owner, self.viewer], 3000)
+                self.preferences[self.owner.unique_id] = Flags(True, True)
+                original = self.armor()
+                self.assertNotEqual(self.armor_update(self.viewer, original), original)
+
+                rejected = b"\x80"
+                self.assertEqual(self.outgoing_raw(self.viewer, packet_id, rejected), rejected)
+                self.assertEqual(self.armor_update(self.viewer, original), original)
+                self.appearance.restore()
+                self.assertEqual(self.viewer.sent, [])

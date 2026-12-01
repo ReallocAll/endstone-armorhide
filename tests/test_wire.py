@@ -6,15 +6,20 @@ from bedrock_protocol import (
     ItemRegistryPacket,
     MobArmorEquipmentPacket,
     SerializedNetworkItemStackDescriptor,
+    v712,
+    v975,
+    v1001,
     v2225,
 )
 
 from endstone_armorhide.settings import Flags
-from endstone_armorhide.wire import actor_runtime_id, project_armor, registry_elytra_id
+from endstone_armorhide.wire import ArmorWire, actor_runtime_id
 
 
 _ELYTRA_ID = 542
 _CHESTPLATE_ID = 711
+_WIRE = ArmorWire(2225)
+project_armor = _WIRE.project_armor
 
 
 def _item(item_id: int, stack_id: int | None) -> SerializedNetworkItemStackDescriptor:
@@ -110,11 +115,32 @@ class WireTest(unittest.TestCase):
                 project_armor(payload, Flags(hide_elytra=True), _ELYTRA_ID)
         self.assertIs(project_armor(b"", Flags(), _ELYTRA_ID), b"")
 
+    def test_legacy_payload_without_an_exact_round_trip_is_forwarded_verbatim(self):
+        armor_type = v712.MobArmorEquipmentPacket
+        head = type(armor_type().head)(id=123, stack_size=1)
+        canonical = v712.encode(armor_type(runtime_id=1, head=head))
+        original = b"\x81\x00" + canonical[1:]
+        self.assertEqual(v712.decode(armor_type, original).head, head)
+        self.assertIs(ArmorWire(712).project_armor(original, Flags(True, True), None), original)
+
+    def test_unknown_revision_rejects_colliding_equipment_layouts(self):
+        payload = bytes.fromhex("070500010000001d003e02010000000000000000000000000000000000000000000000000000000000")
+        legacy = v975.decode(v975.packets[32], payload)
+        modern = v1001.decode(v1001.packets[32], payload)
+        self.assertEqual(v975.encode(legacy), payload)
+        self.assertEqual(v1001.encode(modern), payload)
+        self.assertEqual((legacy.head.id, legacy.torso.id), (-3, 0))
+        self.assertEqual((modern.head.id, modern.torso.id), (5, 574))
+        with self.assertRaises(DecodeError):
+            ArmorWire(988).project_armor(payload, Flags(hide_armor=True), 574)
+
     def test_registry_looks_up_exact_name(self):
         other = ItemData(name="example:elytra", id=99)
         elytra = ItemData(name="minecraft:elytra", id=_ELYTRA_ID)
         original = v2225.encode(ItemRegistryPacket(items=[other, elytra]))
-        self.assertEqual(registry_elytra_id(original), _ELYTRA_ID)
-        self.assertIsNone(registry_elytra_id(v2225.encode(ItemRegistryPacket(items=[other]))))
+        self.assertEqual(_WIRE.registry_elytra_id(ItemRegistryPacket.ID, original), _ELYTRA_ID)
+        self.assertIsNone(
+            _WIRE.registry_elytra_id(ItemRegistryPacket.ID, v2225.encode(ItemRegistryPacket(items=[other])))
+        )
         with self.assertRaises(DecodeError):
-            registry_elytra_id(original[:-1])
+            _WIRE.registry_elytra_id(ItemRegistryPacket.ID, original[:-1])

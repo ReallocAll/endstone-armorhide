@@ -16,6 +16,7 @@ from endstone.event import (
     PlayerQuitEvent,
 )
 
+from endstone_armorhide.appearance import Appearance
 from endstone_armorhide.plugin import ArmorHidePlugin
 from endstone_armorhide.settings import Flags, Settings
 
@@ -122,17 +123,17 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(self.saved(), (Flags(), Flags()))
         self.appearance.refresh.assert_not_called()
 
-    def test_protocol_guard_refuses_changes_and_registers_no_observers(self):
-        self.plugin.server.protocol_version = 2259
+    def test_unknown_protocol_enables_real_appearance_and_saves_preferences(self):
+        self.plugin.server.protocol_version = 3000
+        self.plugin.server.get_player = {self.player.unique_id: self.player, self.other.unique_id: self.other}.get
+        self.appearance_ctor.side_effect = Appearance
         self.plugin.on_enable()
 
-        self.assertEqual(self.events, {})
-        self.appearance_ctor.assert_not_called()
-        self.assertFalse(self.run_command("armor on"))
-        self.assertIn("2225", self.player.send_message.call_args.args[0])
-        self.assertFalse(self.run_command("status"))
+        self.assertEqual(len(self.events), 3)
+        self.assertTrue(self.run_command("armor on"))
+        self.assertTrue(self.run_command("status"))
         self.assertIn("/armorhide", self.player.send_message.call_args.args[0])
-        self.assertFalse(self.path.exists())
+        self.assertEqual(self.saved(), (Flags(hide_armor=True), Flags()))
 
     def test_lifecycle_registers_one_observer_and_restores_before_store_close(self):
         self.plugin.on_enable()
