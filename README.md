@@ -28,3 +28,7 @@ Run `/armorhide armor on` in game to hide your armor from other players. Elytra 
 - [Manual validation](docs/manual-validation.md)
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
+
+## License
+
+Licensed under the [MIT License](LICENSE).
