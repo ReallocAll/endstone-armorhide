@@ -1,4 +1,7 @@
+import sys
 import unittest
+
+import bedrock_protocol as bp
 from types import SimpleNamespace
 from unittest.mock import Mock, PropertyMock, patch
 from uuid import uuid4
@@ -14,12 +17,7 @@ from bedrock_protocol import (
     SerializedAbilitiesData,
     SerializedNetworkItemStackDescriptor,
     SetTimePacket,
-    v712,
-    v776,
-    v1001,
-    v2168,
     v2225,
-    v2259,
 )
 from bedrock_protocol.v2225 import AddPlayerPacket
 
@@ -357,38 +355,34 @@ class AppearanceTest(unittest.TestCase):
         self.assertEqual(self.viewer.sent, [original])
 
     def test_revision_codecs_handle_equipment_registry_and_actor_lifetimes(self):
-        for protocol, codec in (
-            (712, v712),
-            (776, v776),
-            (1001, v1001),
-            (2168, v2168),
-            (2225, v2225),
-            (2259, v2259),
-            (700, v712),
-            (2226, v2225),
-            (3000, v2259),
-        ):
+        versions = {int(name[1:]): codec for name, codec in vars(bp).items()
+                    if name.startswith("v") and name[1:].isdigit()}
+        cases = [(version, versions[version]) for version in (712, 776, 1001, 2168, 2193, 2225, 2259)
+                 if version in versions]
+        cases += [(protocol, versions[max(v for v in versions if v <= protocol)])
+                  for protocol in (2226, 3000)]
+        for protocol, codec in cases:
             with self.subTest(protocol=protocol):
-                shared_spawn_layout = protocol not in (2226, 3000)
-                online = () if shared_spawn_layout else (self.owner, self.viewer)
-                self.appearance = self.enable(online, protocol)
+                self.appearance = self.enable(protocol=protocol)
                 self.viewer.sent.clear()
 
                 def outgoing(recipient, packet):
                     return self.outgoing_raw(recipient, packet.ID, codec.encode(packet))
 
-                if codec is v712:
-                    registry = v712.StartGamePacket(
-                        items=[v712.StartGameItemEntry(name="minecraft:elytra", id=437)]
-                    )
+                types = {packet.__name__: packet for packet in codec.packets.values()}
+                if "ItemRegistryPacket" in types:
+                    registry = types["ItemRegistryPacket"](items=[ItemData(name="minecraft:elytra", id=437)])
                 else:
-                    registry = ItemRegistryPacket(items=[ItemData(name="minecraft:elytra", id=437)])
+                    start_type = types["StartGamePacket"]
+                    entry_type = getattr(sys.modules[start_type.__module__], "StartGameItemEntry", None)
+                    if entry_type is None:
+                        entry_type = next(getattr(m, "StartGameItemEntry") for m in versions.values()
+                                          if hasattr(m, "StartGameItemEntry"))
+                    registry = start_type(items=[entry_type(name="minecraft:elytra", id=437)])
                 outgoing(None, registry)
 
                 extra = {}
-                if codec is v2225:
-                    extra["passenger_of_block_data"] = v712.PassengerOfBlockArguments(rotation=1.25)
-                elif codec is v2259:
+                if getattr(bp, "v2259", None) is codec:
                     extra["passenger_of_block_data"] = PassengerOfBlockArguments(block_type=151)
                 spawn_type = codec.packets[12]
                 abilities_type = type(spawn_type().abilities_data)
@@ -398,14 +392,13 @@ class AppearanceTest(unittest.TestCase):
                     abilities_data=abilities_type(target_player=self.owner.id),
                     **extra,
                 )
-                if shared_spawn_layout:
-                    outgoing(self.viewer, spawn)
+                outgoing(self.viewer, spawn)
 
                 armor_type = codec.packets[32]
                 descriptor = type(armor_type().head)
-                if codec in (v712, v776):
+                if hasattr(descriptor(), "net_id"):
                     net_id = {"net_id": ItemStackNetId(raw_id=9)}
-                elif codec is v1001:
+                elif codec.VERSION == 1001:
                     net_id = {"net_id_variant": ItemStackNetId(raw_id=9)}
                 else:
                     net_id = {"net_id_variant": 9}
@@ -440,22 +433,22 @@ class AppearanceTest(unittest.TestCase):
                 outgoing(self.viewer, RemoveActorPacket(entity_id=self.owner.id))
                 self.assertEqual(outgoing(self.viewer, original), codec.encode(original))
                 outgoing(self.viewer, spawn)
-                if shared_spawn_layout:
-                    self.assertNotEqual(outgoing(self.viewer, original), codec.encode(original))
-                else:
-                    self.assertEqual(outgoing(self.viewer, original), codec.encode(original))
+                self.assertNotEqual(outgoing(self.viewer, original), codec.encode(original))
                 outgoing(self.viewer, ChangeDimensionPacket(dimension_id=1, loading_screen_id=7))
                 self.assertEqual(outgoing(self.viewer, original), codec.encode(original))
                 self.assertEqual(self.appearance.refresh(self.owner), 0)
 
     def test_rejected_fallback_equipment_retires_only_the_affected_baseline(self):
-        armor_type = v712.MobArmorEquipmentPacket
-        head = type(armor_type().head)(id=123, stack_size=1)
-        older = armor_type(runtime_id=self.owner.runtime_id, head=head)
         original = self.armor()
         end = next(index for index, byte in enumerate(original) if byte < 128)
         noncanonical = original[:end] + bytes((original[end] | 128, 0)) + original[end + 1:]
-        for rejected in (v712.encode(older), noncanonical):
+        rejected_payloads = [noncanonical]
+        legacy = getattr(bp, "v712", None)
+        if legacy is not None:
+            armor_type = legacy.packets[32]
+            head = type(armor_type().head)(id=123, stack_size=1)
+            rejected_payloads.append(legacy.encode(armor_type(runtime_id=self.owner.runtime_id, head=head)))
+        for rejected in rejected_payloads:
             with self.subTest(rejected=rejected.hex()):
                 self.appearance = self.enable([self.owner, self.viewer, self.witness], 3000)
                 self.preferences[self.owner.unique_id] = Flags(True, True)

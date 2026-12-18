@@ -1,13 +1,13 @@
 import unittest
 
+import bedrock_protocol as bp
+
 from bedrock_protocol import (
     DecodeError,
     ItemData,
     ItemRegistryPacket,
     MobArmorEquipmentPacket,
     SerializedNetworkItemStackDescriptor,
-    v712,
-    v975,
     v2225,
 )
 
@@ -114,15 +114,19 @@ class WireTest(unittest.TestCase):
                 project_armor(payload, Flags(hide_elytra=True), _ELYTRA_ID)
         self.assertIs(project_armor(b"", Flags(), _ELYTRA_ID), b"")
 
+    @unittest.skipUnless(hasattr(bp, "v712"), "historical codec not shipped")
     def test_legacy_payload_without_an_exact_round_trip_is_forwarded_verbatim(self):
-        armor_type = v712.MobArmorEquipmentPacket
+        v712 = bp.v712
+        armor_type = v712.packets[32]
         head = type(armor_type().head)(id=123, stack_size=1)
         canonical = v712.encode(armor_type(runtime_id=1, head=head))
         original = b"\x81\x00" + canonical[1:]
         self.assertEqual(v712.decode(armor_type, original).head, head)
         self.assertIs(ArmorWire(712).project_armor(original, Flags(True, True), None), original)
 
+    @unittest.skipUnless(hasattr(bp, "v975"), "historical codec not shipped")
     def test_unknown_revision_uses_nearest_lower_codec(self):
+        v975 = bp.v975
         payload = bytes.fromhex("070500010000001d003e02010000000000000000000000000000000000000000000000000000000000")
         wire = ArmorWire(988)
         self.assertIs(wire._codec, v975)
