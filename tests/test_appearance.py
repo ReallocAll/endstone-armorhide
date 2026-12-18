@@ -19,7 +19,7 @@ from bedrock_protocol import (
     SetTimePacket,
     v2225,
 )
-from bedrock_protocol.v2225 import AddPlayerPacket
+AddPlayerPacket = v2225.packets[12]
 
 from endstone_armorhide.appearance import Appearance
 from endstone_armorhide.settings import Flags
@@ -374,11 +374,20 @@ class AppearanceTest(unittest.TestCase):
                     registry = types["ItemRegistryPacket"](items=[ItemData(name="minecraft:elytra", id=437)])
                 else:
                     start_type = types["StartGamePacket"]
-                    entry_type = getattr(sys.modules[start_type.__module__], "StartGameItemEntry", None)
-                    if entry_type is None:
-                        entry_type = next(getattr(m, "StartGameItemEntry") for m in versions.values()
-                                          if hasattr(m, "StartGameItemEntry"))
-                    registry = start_type(items=[entry_type(name="minecraft:elytra", id=437)])
+                    # Different releases expose the historical entry class in
+                    # different owner modules. Construct the actual packet fixture.
+                    candidates = [getattr(module, "StartGameItemEntry", None)
+                                  for module in (sys.modules[start_type.__module__], bp, *versions.values())]
+                    for entry_type in dict.fromkeys(candidates):
+                        if entry_type is None:
+                            continue
+                        try:
+                            registry = start_type(items=[entry_type(name="minecraft:elytra", id=437)])
+                        except TypeError:
+                            continue
+                        break
+                    else:
+                        self.fail("No compatible StartGame registry entry type in the installed library")
                 outgoing(None, registry)
 
                 extra = {}
