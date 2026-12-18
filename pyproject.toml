@@ -9,7 +9,7 @@ description = "Per-player armor and elytra visibility for Endstone"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["bedrock-protocol==0.5.1"]
+dependencies = ["bedrock-protocol>=0.5.0"]
 classifiers = ["Programming Language :: Python :: Implementation :: CPython"]
 
 [project.entry-points.endstone]

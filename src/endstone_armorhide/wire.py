@@ -22,19 +22,11 @@ class ArmorWire:
             for name, codec in vars(bedrock_protocol).items()
             if name.startswith("v") and name[1:].isdigit() and isinstance(codec, ModuleType)
         }
-        codec = revisions.get(protocol)
-        self.fallback = codec is None
-        if codec is None:
-            preceding = max((number for number in revisions if number < protocol), default=None)
-            following = min((number for number in revisions if number > protocol), default=None)
-            if preceding is None or following is None:
-                bounds = sorted(revisions, key=lambda number: abs(number - protocol))[:2]
-            else:
-                bounds = (preceding, following)
-            self._codecs = tuple(revisions[number] for number in bounds)
-            codec = self._codecs[0]
-        else:
-            self._codecs = (codec,)
+        selected = max((number for number in revisions if number <= protocol), default=None)
+        if selected is None:
+            raise ImportError("No Bedrock packet codec at or below the server protocol")
+        codec = self._codec = revisions[selected]
+        self.fallback = selected != protocol
 
         ids = {packet.__name__: packet_id for packet_id, packet in codec.packets.items()}
         self.armor_id = ids.get("MobArmorEquipmentPacket")
@@ -58,52 +50,21 @@ class ArmorWire:
         self._preserve_spans = not self.fallback and codec.packets.get(self.armor_id) is MobArmorEquipmentPacket
 
     def decode(self, packet_id: int, payload: bytes) -> Any:
-        return self._decode_candidates(packet_id, payload)[0][1]
+        codec = self._codec
+        packet = codec.decode(codec.packets[packet_id], payload)
+        if self.fallback and not _round_trips(codec, packet, payload):
+            raise _layout_mismatch()
+        return packet
 
     def registry_elytra_id(self, packet_id: int, payload: bytes) -> int | None:
         return _elytra_id(self.decode(packet_id, payload))
-
-    def _decode_candidates(self, packet_id: int, payload: bytes) -> list[tuple[ModuleType, Any]]:
-        packet_type = self._codecs[0].packets[packet_id]
-        candidates = []
-        for codec in self._codecs:
-            if codec.packets.get(packet_id) is not packet_type:
-                raise _layout_mismatch()
-            packet = codec.decode(packet_type, payload)
-            if self.fallback and not _round_trips(codec, packet, payload):
-                raise _layout_mismatch()
-            candidates.append((codec, packet))
-        if len(candidates) == 2:
-            first, second = (self._meaning(packet_id, packet) for _, packet in candidates)
-            if first != second:
-                raise _layout_mismatch()
-        return candidates
-
-    def _meaning(self, packet_id: int, packet: Any) -> object:
-        if packet_id == self.armor_id:
-            return packet.runtime_id, tuple(getattr(packet, slot).id for slot in (*_SLOTS, "body"))
-        if packet_id == self.add_player_id:
-            return packet.uuid, packet.runtime_id, packet.abilities_data.target_player
-        if packet_id == self.remove_actor_id:
-            return packet.entity_id
-        if packet_id == self.registry_id:
-            if not hasattr(packet, "items"):
-                raise _layout_mismatch()
-            return _elytra_id(packet)
-        return None
 
     def project_armor(self, payload: bytes, flags: Flags, elytra_id: int | None) -> bytes:
         """Clear hidden slots when the equipment layout is understood."""
         if not (flags.hide_armor or flags.hide_elytra) or self.armor_id is None:
             return payload
 
-        projections = [
-            self._project_candidate(codec, packet, payload, flags, elytra_id)
-            for codec, packet in self._decode_candidates(self.armor_id, payload)
-        ]
-        if len(projections) == 2 and projections[0] != projections[1]:
-            raise _layout_mismatch()
-        return projections[0]
+        return self._project_candidate(self._codec, self.decode(self.armor_id, payload), payload, flags, elytra_id)
 
     def _project_candidate(
         self, codec: ModuleType, packet: Any, payload: bytes, flags: Flags, elytra_id: int | None
@@ -143,7 +104,7 @@ def _round_trips(codec: ModuleType, packet: object, payload: bytes) -> bool:
 
 
 def _layout_mismatch() -> DecodeError:
-    return DecodeError("Payload has no unambiguous fallback codec layout", "layout mismatch", (), 0)
+    return DecodeError("Payload does not round-trip with the selected codec", "layout mismatch", (), 0)
 
 
 def _read_varuint(payload: bytes, offset: int, bits: int, field: str) -> tuple[int, int]:

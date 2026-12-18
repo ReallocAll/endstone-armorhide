@@ -4,7 +4,7 @@ ArmorHide 允许玩家分别设置自己的盔甲和鞘翅在其他玩家画面�
 
 ## 安装
 
-需要 Endstone 0.11，以及 x86-64 Windows 或 Linux 上的 CPython 3.12 或更新版本。ArmorHide 使用 `bedrock-protocol` 0.5.1 中为当前服务器选用的数据包格式。
+需要 Endstone 0.11，以及 x86-64 Windows 或 Linux 上的 CPython 3.12 或更新版本。ArmorHide 使用 `bedrock-protocol` 0.5.0 or newer 中为当前服务器选用的数据包格式。
 
 1. 从[最新发布](https://github.com/ReallocAll/endstone-armorhide/releases/latest)下载 `endstone_armorhide-<版本>-py3-none-any.whl`。
 2. 停止服务端，将下载的文件放入 `plugins/` 目录。更新时替换旧版 ArmorHide 安装包。

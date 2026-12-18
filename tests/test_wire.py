@@ -8,7 +8,6 @@ from bedrock_protocol import (
     SerializedNetworkItemStackDescriptor,
     v712,
     v975,
-    v1001,
     v2225,
 )
 
@@ -123,16 +122,20 @@ class WireTest(unittest.TestCase):
         self.assertEqual(v712.decode(armor_type, original).head, head)
         self.assertIs(ArmorWire(712).project_armor(original, Flags(True, True), None), original)
 
-    def test_unknown_revision_rejects_colliding_equipment_layouts(self):
+    def test_unknown_revision_uses_nearest_lower_codec(self):
         payload = bytes.fromhex("070500010000001d003e02010000000000000000000000000000000000000000000000000000000000")
-        legacy = v975.decode(v975.packets[32], payload)
-        modern = v1001.decode(v1001.packets[32], payload)
-        self.assertEqual(v975.encode(legacy), payload)
-        self.assertEqual(v1001.encode(modern), payload)
-        self.assertEqual((legacy.head.id, legacy.torso.id), (-3, 0))
-        self.assertEqual((modern.head.id, modern.torso.id), (5, 574))
-        with self.assertRaises(DecodeError):
-            ArmorWire(988).project_armor(payload, Flags(hide_armor=True), 574)
+        wire = ArmorWire(988)
+        self.assertIs(wire._codec, v975)
+        self.assertEqual(wire.decode(wire.armor_id, payload), v975.decode(v975.packets[32], payload))
+
+    def test_future_revision_uses_latest_available_codec(self):
+        import bedrock_protocol
+
+        versions = [int(name[1:]) for name in vars(bedrock_protocol) if name.startswith("v") and name[1:].isdigit()]
+        latest = max(versions)
+        wire = ArmorWire(latest + 1)
+        self.assertTrue(wire.fallback)
+        self.assertIs(wire._codec, getattr(bedrock_protocol, f"v{latest}"))
 
     def test_registry_looks_up_exact_name(self):
         other = ItemData(name="example:elytra", id=99)

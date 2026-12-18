@@ -4,13 +4,13 @@ ArmorHide is an [Endstone](https://endstone.dev/) plugin for Minecraft Bedrock. 
 
 ## Installation
 
-Requires Endstone 0.11 and CPython 3.12 or newer on x86-64 Windows or Linux. ArmorHide uses the packet layout selected for your server from `bedrock-protocol` 0.5.1.
+Requires Endstone 0.11 and CPython 3.12 or newer on x86-64 Windows or Linux. ArmorHide uses the packet layout selected for your server from `bedrock-protocol` 0.5.0 or newer.
 
 1. Download `endstone_armorhide-<version>-py3-none-any.whl` from the [latest release](https://github.com/ReallocAll/endstone-armorhide/releases/latest).
 2. Stop the server and place the wheel in `plugins/`. If you're updating, replace the old ArmorHide wheel.
-3. Start the server and run `plugins` in the server console to check that ArmorHide loaded. Endstone may need internet access at startup to install `bedrock-protocol==0.5.1`.
+3. Start the server and run `plugins` in the server console to check that ArmorHide loaded. Endstone may need internet access at startup to install `bedrock-protocol>=0.5.0`.
 
-Windows packet checks for this release used Endstone 0.11.14 and Bedrock Dedicated Server 1.26.52.3 (protocol 2193). Earlier Windows checks used Endstone 0.11.16 and Bedrock Dedicated Server 1.26.65.1 (protocol 2225). Equipment hiding on other Bedrock versions depends on wire compatibility with the selected layout. [Manual validation](docs/manual-validation.md)
+Windows packet checks for this release used Endstone 0.11.14 and Bedrock Dedicated Server 1.26.52.3 (protocol 2193). Earlier Windows checks used Endstone 0.11.16 and Bedrock Dedicated Server 1.26.65.1 (protocol 2225). For other versions, ArmorHide selects the exact codec when available, or the nearest lower protocol otherwise. Compatibility depends on the selected layout; update the codec library for new server releases. [Manual validation](docs/manual-validation.md)
 
 ## Quick start
 
